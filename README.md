@@ -1,7 +1,7 @@
 # CareSync Server
 
 REST API for **CareSync**, a role-based telehealth and specialist booking platform.
-Built with Express, MongoDB (Mongoose), JWT, SSLCommerz sandbox payments and an AI health assistant.
+Built with Express, MongoDB (Mongoose), JWT, Stripe Checkout payments and an AI health assistant.
 
 - **Live API:** `https://<your-server>.vercel.app`  (replace after deploying)
 - **Live site:** https://caresync-health.vercel.app
@@ -12,7 +12,7 @@ Built with Express, MongoDB (Mongoose), JWT, SSLCommerz sandbox payments and an 
 - Doctor search with compound filters, sorting and server-side pagination
 - Doctor slot management with overlap prevention (doctor id, name and clinic come from the token)
 - Double-booking prevention (query check plus a unique partial index in MongoDB)
-- SSLCommerz sandbox payments with `/success`, `/fail` and `/cancel` handlers, IPN and PDF receipts
+- Stripe Checkout payments with server-side session verification, webhook backup, `/success`, `/fail` and `/cancel` handlers and PDF receipts
 - MongoDB aggregation analytics for doctors and admins
 - Admin tools: doctor verification, suspension, roles, departments, transactions, support tickets
 - AI Health Assistant (Gemini) with a keyword fallback and safety disclaimers
@@ -50,8 +50,9 @@ Error: `{ "success": false, "message": "...", "code": "SLOT_TAKEN" }` with a pro
 | GET | /api/appointments/queue | operator | My patients queue |
 | GET | /api/appointments/patient/:patientId/history | operator | Patient symptom history |
 | PATCH | /api/appointments/:id/progress, /attendance, /prescription | operator | Visit progress, attendance, prescription |
-| POST | /api/payments/init | user | Start SSLCommerz payment, returns `url` |
+| POST | /api/payments/init | user | Start Stripe Checkout session, returns `url` |
 | ALL | /api/payments/success/:tranId, /fail/:tranId, /cancel/:tranId | gateway | Callbacks, redirect to the client |
+| POST | /api/payments/webhook/stripe | Stripe | Webhook confirmation (backup path) |
 | GET | /api/payments/mine, /api/payments/:id/receipt | user | History, PDF receipt |
 | POST | /api/ai/chat | public (rate limited) | AI triage |
 | GET | /api/analytics/operator | operator | Revenue, monthly volume, ratings |
@@ -62,8 +63,8 @@ Error: `{ "success": false, "message": "...", "code": "SLOT_TAKEN" }` with a pro
 
 ## Booking and payment flow
 1. Patient picks a slot: `POST /api/appointments` creates a **Pending** appointment (rejects taken slots with `409 SLOT_TAKEN`).
-2. `POST /api/payments/init` returns the SSLCommerz URL. Redirect the browser to it.
-3. SSLCommerz sends the browser to `/api/payments/success/:tranId`. The server validates the payment, sets the appointment to **Confirmed**, locks the slot, then redirects to `CLIENT_URL/payment/success?tranId=...`. Failed or cancelled payments redirect to `/payment/fail` or `/payment/cancel`.
+2. `POST /api/payments/init` returns the Stripe Checkout URL. Redirect the browser to it.
+3. Stripe sends the browser to `/api/payments/success/:tranId?session_id=...`. The server re-retrieves and verifies the Checkout Session with Stripe, sets the appointment to **Confirmed**, locks the slot, then redirects to `CLIENT_URL/payment/success?tranId=...`. The `checkout.session.completed` webhook confirms the same way as a backup. Cancelled payments redirect to `/payment/cancel`.
 4. The doctor moves the visit through Pending, In-Progress, Completed. The patient sees Pending, Confirmed, Completed or Cancelled.
 
 Create these client pages: `/payment/success`, `/payment/fail`, `/payment/cancel`.

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import SSLCommerzPayment from 'sslcommerz-lts';
+import Stripe from 'stripe';
 import PDFDocument from 'pdfkit';
 import { Appointment, Payment, Slot, DoctorProfile } from '../../models.js';
 import { auth, role } from '../../middleware/auth.js';
@@ -9,17 +9,20 @@ import { ApiError, wrap, idParam } from '../../utils.js';
 const r = Router();
 r.param('id', idParam);
 
-const gateway = () =>
-  new SSLCommerzPayment(process.env.SSLCZ_STORE_ID, process.env.SSLCZ_STORE_PASSWORD, process.env.SSLCZ_IS_LIVE === 'true');
+const stripe = () => {
+  if (!process.env.STRIPE_SECRET_KEY) throw new ApiError(500, 'Payment gateway is not configured');
+  return new Stripe(process.env.STRIPE_SECRET_KEY);
+};
 const CLIENT = () => (process.env.CLIENT_URL || 'http://localhost:3000').split(',')[0].trim();
 
+// Step 1: patient starts payment for a PENDING appointment. Returns the Stripe Checkout URL.
 r.post('/init', auth, role('user'), wrap(async (req, res) => {
   const a = await Appointment.findOne({ _id: req.body.appointmentId, patient: req.user._id });
   if (!a) throw new ApiError(404, 'Appointment not found');
   if (a.status !== 'Pending') throw new ApiError(409, 'This appointment is not waiting for payment');
   if (await Appointment.exists({ doctor: a.doctor, date: a.date, startTime: a.startTime, locked: true }))
     throw new ApiError(409, 'This time slot was just booked by someone else.', 'SLOT_TAKEN');
-  if (!process.env.SSLCZ_STORE_ID || !process.env.SSLCZ_STORE_PASSWORD) throw new ApiError(500, 'Payment gateway is not configured');
+  if (!process.env.STRIPE_SECRET_KEY) throw new ApiError(500, 'Payment gateway is not configured');
   const serverUrl = (process.env.SERVER_URL || '').trim().replace(/\/+$/, '');
   if (!serverUrl) throw new ApiError(500, 'SERVER_URL is not configured');
 
@@ -27,19 +30,33 @@ r.post('/init', auth, role('user'), wrap(async (req, res) => {
   const tranId = `CS${Date.now()}${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   await Payment.create({ appointment: a._id, patient: req.user._id, doctor: a.doctor, amount: a.fee, tranId });
 
-  const S = serverUrl;
-  const result = await gateway().init({
-    total_amount: a.fee, currency: 'BDT', tran_id: tranId,
-    success_url: `${S}/api/payments/success/${tranId}`,
-    fail_url: `${S}/api/payments/fail/${tranId}`,
-    cancel_url: `${S}/api/payments/cancel/${tranId}`,
-    ipn_url: `${S}/api/payments/ipn`,
-    shipping_method: 'NO', product_name: `Consultation with ${a.doctorName}`, product_category: 'Healthcare', product_profile: 'general',
-    cus_name: req.user.name, cus_email: req.user.email, cus_add1: 'Bangladesh', cus_city: 'Dhaka', cus_postcode: '1000',
-    cus_country: 'Bangladesh', cus_phone: req.user.phone || '01700000000',
-  });
-  if (!result?.GatewayPageURL) throw new ApiError(502, 'Could not start the payment. Please try again.');
-  res.json({ url: result.GatewayPageURL, tranId });
+  let session;
+  try {
+    session = await stripe().checkout.sessions.create({
+      mode: 'payment',
+      success_url: `${serverUrl}/api/payments/success/${tranId}?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${serverUrl}/api/payments/cancel/${tranId}`,
+      client_reference_id: tranId,
+      metadata: { tranId, appointmentId: String(a._id) },
+      customer_email: req.user.email,
+      line_items: [{
+        quantity: 1,
+        price_data: {
+          currency: 'bdt',
+          unit_amount: Math.round(a.fee * 100),
+          product_data: { name: `Consultation with ${a.doctorName}`, description: `${a.date} at ${a.startTime} (${a.mode})` },
+        },
+      }],
+    });
+  } catch (e) {
+    console.error('Stripe checkout session failed:', e.message);
+    throw new ApiError(502, 'Could not start the payment. Please try again.');
+  }
+  if (!session?.url) {
+    console.error('Stripe checkout session failed: no URL returned');
+    throw new ApiError(502, 'Could not start the payment. Please try again.');
+  }
+  res.json({ url: session.url, tranId });
 }));
 
 async function confirmPayment(p, gw) {
@@ -51,7 +68,7 @@ async function confirmPayment(p, gw) {
   }
   try {
     a.status = 'Confirmed'; a.locked = true;
-    await a.save();
+    await a.save(); // unique partial index rejects a second confirmed booking for the same slot
   } catch (e) {
     if (e.code !== 11000) throw e;
     a.status = 'Cancelled'; a.locked = false; await a.save();
@@ -64,18 +81,25 @@ async function confirmPayment(p, gw) {
   return 'ok';
 }
 
-async function verifyAndConfirm(p, valId) {
-  const v = await gateway().validate({ val_id: valId });
-  const valid = v && ['VALID', 'VALIDATED'].includes(v.status) && v.tran_id === p.tranId && Math.abs(parseFloat(v.amount) - p.amount) < 0.01;
-  if (!valid) { p.status = 'Failed'; p.note = 'Gateway validation failed'; await p.save(); return 'invalid'; }
-  return confirmPayment(p, v);
+// Server-side verification: re-retrieve the Checkout Session from Stripe and
+// check it is paid, belongs to this transaction, and matches the amount.
+async function verifyStripeSession(p, sessionId) {
+  if (!sessionId) return 'invalid';
+  const session = await stripe().checkout.sessions.retrieve(sessionId);
+  const valid = session && ['paid', 'no_payment_required'].includes(session.payment_status)
+    && (session.client_reference_id === p.tranId || session.metadata?.tranId === p.tranId)
+    && Math.abs((session.amount_total || 0) / 100 - p.amount) < 0.01;
+  if (!valid) { p.status = 'Failed'; p.note = 'Stripe verification failed'; await p.save(); return 'invalid'; }
+  return confirmPayment(p, { val_id: session.payment_intent, bank_tran_id: session.payment_intent });
 }
 
+// Step 2: Stripe sends the patient's browser back here. We verify server-side
+// (never trust the redirect alone), then redirect to the Next.js client.
 r.all('/success/:tranId', wrap(async (req, res) => {
   const p = await Payment.findOne({ tranId: req.params.tranId });
   if (!p) return res.redirect(`${CLIENT()}/payment/fail?reason=not_found`);
   try {
-    const outcome = p.status === 'Paid' ? 'ok' : await verifyAndConfirm(p, req.body?.val_id || req.query.val_id);
+    const outcome = p.status === 'Paid' ? 'ok' : await verifyStripeSession(p, req.query.session_id || req.body?.session_id);
     res.redirect(outcome === 'ok' ? `${CLIENT()}/payment/success?tranId=${p.tranId}` : `${CLIENT()}/payment/fail?reason=${outcome}`);
   } catch (e) {
     console.error('Payment success handler:', e.message);
@@ -93,17 +117,33 @@ r.all('/cancel/:tranId', wrap(async (req, res) => {
   res.redirect(`${CLIENT()}/payment/cancel`);
 }));
 
-r.post('/ipn', wrap(async (req, res) => {
-  const p = await Payment.findOne({ tranId: req.body?.tran_id });
-  if (p && p.status === 'Unpaid' && req.body.val_id) await verifyAndConfirm(p, req.body.val_id).catch((e) => console.error('IPN:', e.message));
-  res.sendStatus(200);
-}));
+// Stripe webhook (backup confirmation path). The raw body is registered in
+// app.js before express.json() so signature verification can use it.
+export async function stripeWebhook(req, res) {
+  let event;
+  try {
+    event = stripe().webhooks.constructEvent(req.body, req.headers['stripe-signature'], process.env.STRIPE_WEBHOOK_SECRET);
+  } catch {
+    return res.status(400).json({ message: 'Webhook signature verification failed.' });
+  }
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data.object;
+    const tranId = session.client_reference_id || session.metadata?.tranId;
+    const p = tranId ? await Payment.findOne({ tranId }) : null;
+    if (p && p.status !== 'Paid') {
+      await verifyStripeSession(p, session.id).catch((e) => console.error('Stripe webhook verify:', e.message));
+    }
+  }
+  return res.json({ received: true });
+}
 
+// Payment History
 r.get('/mine', auth, role('user'), wrap(async (req, res) => {
   const data = await Payment.find({ patient: req.user._id }).populate('appointment', 'doctorName department date startTime mode').sort({ createdAt: -1 }).lean();
   res.json({ data });
 }));
 
+// Downloadable PDF receipt: appointment details, doctor registration number, fee breakdown, payment confirmation
 r.get('/:id/receipt', auth, wrap(async (req, res) => {
   const p = await Payment.findById(req.params.id).populate('appointment').populate('patient', 'name email');
   if (!p) throw new ApiError(404, 'Payment not found');

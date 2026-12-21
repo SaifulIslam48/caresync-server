@@ -70,7 +70,7 @@ export const Payment = M('Payment', new Schema({
   amount: { type: Number, required: true }, currency: { type: String, default: 'BDT' },
   tranId: { type: String, required: true, unique: true },
   status: { type: String, enum: ['Unpaid', 'Paid', 'Failed', 'Cancelled'], default: 'Unpaid' },
-  gateway: { type: String, default: 'SSLCommerz' },
+  gateway: { type: String, default: 'Stripe' },
   valId: String, bankTranId: String, cardType: String, paidAt: Date, note: String,
 }, T));
 

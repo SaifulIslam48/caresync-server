@@ -1,7 +1,7 @@
 {
   "name": "caresync-server",
   "version": "1.0.0",
-  "description": "CareSync REST API: Express, MongoDB, JWT, SSLCommerz, AI health assistant",
+  "description": "CareSync REST API: Express, MongoDB, JWT, Stripe Checkout, AI health assistant",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
@@ -10,7 +10,9 @@
     "seed": "node src/seed.js",
     "seed:reset": "node src/seed.js --reset"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.6",
@@ -23,6 +25,6 @@
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.5.0",
     "pdfkit": "^0.15.0",
-    "sslcommerz-lts": "^1.1.0"
+    "stripe": "^23.4.0"
   }
 }
