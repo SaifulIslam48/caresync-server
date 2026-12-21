@@ -6,12 +6,6 @@ Built with Express, MongoDB (Mongoose), JWT, SSLCommerz sandbox payments and an 
 - **Live API:** `https://<your-server>.vercel.app`  (replace after deploying)
 - **Live site:** https://caresync-health.vercel.app
 
-## Test credentials
-| Role | Email | Password |
-|---|---|---|
-| Admin | admin@caresync.com | Admin@1234 |
-| Doctor (Operator) | doctor@caresync.com | Doctor@1234 |
-| Patient | patient@caresync.com | Patient@1234 |
 
 ## Key features
 - JWT authentication (Bearer header or httpOnly cookie), Google login, role-based middleware (`401` / `403`)
@@ -89,7 +83,7 @@ On every page load call `GET /api/auth/me` so private routes keep the logged-in 
 4. In MongoDB Atlas, allow network access from anywhere (`0.0.0.0/0`) for Vercel.
 5. Run `npm run seed` once from your computer with the production `MONGODB_URI`.
 
-## Suggested commits (12+)
+## Suggested commits
 1. init project and Express app  2. MongoDB connection and models  3. auth (register, login, JWT)  4. role middleware and error handling
 5. departments and doctor search with pagination  6. slot management with overlap prevention  7. appointments and double-booking prevention
 8. doctor queue, progress and prescriptions  9. SSLCommerz payments and receipts  10. AI health assistant  11. analytics aggregation and admin routes
