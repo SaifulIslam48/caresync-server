@@ -4,7 +4,7 @@ REST API for **CareSync**, a role-based telehealth and specialist booking platfo
 Built with Express, MongoDB (Mongoose), JWT, Stripe Checkout payments and an AI health assistant.
 
 - **Live API:** `https://caresync-server-51u2.onrender.com
-- **Live site:** https://caresync-health.vercel.app
+- **Live site:** https://caresync-client-topaz.vercel.app
 
 
 ## Key features
